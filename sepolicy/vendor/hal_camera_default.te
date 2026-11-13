@@ -4,9 +4,15 @@ allow hal_camera_default hal_graphics_composer_default:fd use;
 rw_file_recursive(hal_camera_default, sysfs_camera)
 
 # HAL3 ExynosCameraInterface::setMemBoost() writes /sys/kernel/mm/vmscan/mem_boost_mode
-# (mode 0644, group cameraserver via rootdir/etc/init.exynos7885.rc). Without this the
-# HAL prints "set MEMBOOST fail!!" on every camera device open.
-allow hal_camera_default sysfs_memboost:file w_file_perms;
+# (0664 cameraserver:cameraserver, set by rootdir/etc/init.exynos7885.rc). The prebuilt
+# SecCameraUtil inside libexynoscamera3.so opens it with fopen(path, "w+"), which is
+# O_RDWR, so SELinux needs `read` too - and w_file_perms is
+# { open append write lock map } with no read (system/sepolicy/public/global_macros:26).
+# DAC and the label were already correct, so the gap surfaced as
+#   E/SecCameraUtil: MEMBOOST_FILE_PATH open fail
+#   E/ExynosCameraInterface: ERR(HAL3_camera_device_open[230]):set MEMBOOST fail!!
+# once per camera device open, with no avc line (dontaudit).
+allow hal_camera_default sysfs_memboost:file { w_file_perms r_file_perms getattr };
 
 get_prop(hal_camera_default, exported_camera_prop)
 set_prop(hal_camera_default, vendor_camera_prop)
