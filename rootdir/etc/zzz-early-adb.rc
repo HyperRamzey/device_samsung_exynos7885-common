@@ -4,34 +4,50 @@
 # The device usb rc keys everything off sys.usb.config=adb (starts adbd +
 # wires the UDC); this trigger fires as soon as `on boot` sets configfs=2.
 # Unconditional: bring-up builds must always be diagnosable.
-on property:sys.usb.configfs=2
-    setprop sys.usb.config adb
-
-# Key-store layout. adbd runs as uid/gid `shell` on a secure build, so it can
-# only read /data/misc/adb/adb_keys when the file's group is `shell`. The
-# framework creates that file 0640 and relies on the directory being setgid
-# `system:shell` -- the AOSP `mkdir /data/misc/adb 02750 system shell` in
-# init.usb.rc -- for the group to come out right.
 #
-# This action used to `mkdir ... 0755 system system` and then `write` a
-# hardcoded build-host key over adb_keys. That pair is why the device "forgot
-# this PC": every boot replaced the approved-key store with one developer key
-# (mode 0644), and the framework later rewrote it 0640 system:system inside a
-# directory adbd could not traverse as `shell`, so the host had to be
-# re-approved after every reboot. Never write adb_keys from init -- it belongs
-# to the framework's AdbDebuggingManager.
+# ORDER IS LOAD-BEARING. `setprop sys.usb.config adb` starts adbd, and adbd
+# loads /data/misc/adb/adb_keys immediately in adbd_auth_init(), *after*
+# drop_privileges() has already switched it to uid/gid `shell` (2000). Any
+# permission fix running after that setprop is too late for the current boot:
+# adbd gets EACCES, ends up with an empty key list, and `adb devices` reports
+# `unauthorized` until the framework re-approves the host after unlock.
+# So the key store is repaired first, in this same action, before the setprop.
 #
-# mkdir is a no-op when the directory exists, so an already-wrong directory
-# from an earlier build is repaired explicitly. On a freshly formatted /data
-# these chmod/chown commands fail harmlessly and init.usb.rc's mkdir creates
-# the directory with the correct mode and owner.
+# Key-store layout: the framework (uid 1000) owns the store and writes it
+# 0640, while adbd reads it as uid/gid 2000. The directory must therefore be
+# setgid `shell` so files the framework creates later (adb_keys,
+# adb_temp_keys.xml) inherit group `shell` and stay readable by adbd.
 #
-# Owners are numeric (system=1000, shell=2000) because name resolution failed
-# for `shell` on this build's toybox; init accepts either form.
+# Never `write` or `chmod 0644` adb_keys from init:
+#   - `write` truncates the file to a single hardcoded key, so every approved
+#     host is forgotten on every boot and has to be re-approved after unlock;
+#   - `chmod 0644` works around the group problem by making the world-readable
+#     copy at the cost of leaking approved host keys to every app on the device.
+#
+# Owners are numeric (system=1000, shell=2000) because name resolution for
+# `shell` failed on this build's toybox; init accepts either form
+# (DecodeUid falls back to strtoul when the first character is not a letter).
+#
+# NO restorecon here, on purpose. Two independent reasons:
+#   - the label needs no repair: SELinux gives a new object its parent
+#     directory's type when there is no type_transition (this policy has none
+#     for adb_keys_file), so `adb_keys` is born adb_keys_file inside the
+#     adb_keys_file directory; and init.rc's `on post-fs-data` already runs
+#     `restorecon --recursive --skip-ce /data` long before this action fires.
+#   - init could not repair it anyway: the built plat_sepolicy.cil grants init
+#     `relabelfrom` but NOT `relabelto` on adb_keys_file, so a relabel attempt
+#     is denied and do_restorecon() swallows it. Only overlay_remounter holds
+#     relabelto. Adding `restorecon` here would be a silent no-op that reads
+#     like a guarantee - do not re-add it expecting it to fix labels.
+#
+# On a freshly formatted /data the chown/chmod on adb_keys fail harmlessly:
+# the file only appears once a host is approved, and both builtins use
+# ErrnoErrorIgnoreEnoent. init.usb.rc's `on post-fs-data` mkdir has already
+# created the directory with the same 02750 system:shell layout.
 on property:sys.usb.configfs=2
     mkdir /data/misc/adb 02750 1000 2000
     chown 1000 2000 /data/misc/adb
     chmod 02750 /data/misc/adb
     chown 1000 2000 /data/misc/adb/adb_keys
     chmod 0640 /data/misc/adb/adb_keys
-    restorecon -R /data/misc/adb
+    setprop sys.usb.config adb
