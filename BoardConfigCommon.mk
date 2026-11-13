@@ -12,6 +12,17 @@ include hardware/samsung_slsi-linaro/config/BoardConfig7885.mk
 
 BOARD_HWJPEG_ANDROID_VERSION := 11
 
+# BOARD_HWJPEG_ANDROID_VERSION is a legacy Android.mk variable and nothing in
+# the Soong build reads it: after libhwjpeg was converted to Android.bp the
+# version reaches the module only through the soong config variable, so on this
+# device the select() fell through to the module default (13). That changes
+# exif_attribute_t (model[32] -> model[64], plus offset_time[7] from 11), so our
+# libhwjpeg read the vendor camera blob's exif picture size from the wrong
+# offset: the HAL log showed "Inconsistant image dimension: Exif 0x0, Thumb
+# 2880x2156" and hardware JPEG encode aborted. Wire the board value through the
+# mechanism hardware/samsung_slsi-linaro/config/BoardConfig9610.mk uses.
+$(call soong_config_set,libhwjpeg,HWJPEG_ANDROID_VERSION,$(BOARD_HWJPEG_ANDROID_VERSION))
+
 # Architecture
 TARGET_ARCH := arm64
 TARGET_ARCH_VARIANT := armv8-a
