@@ -1,0 +1,46 @@
+# GitHub issue #6 follow-up (2026-11-19): the tester's zram-writeback question
+# needs /sys/block/zram0/{mm_stat,bd_stat,io_stat}, /proc/swaps and
+# /proc/pressure/memory. Measured on v0.8.0: even KernelSU root (u:r:ksu:s0)
+# got EACCES there -- it is not DAC (the zram counters are DEVICE_ATTR_RO,
+# 0444: kernel drivers/block/zram/zram_drv.c:2097-2102), it is the labels:
+# genfscon sysfs /devices/virtual/block/zram0 -> sysfs_zram, proc /swaps ->
+# proc_swaps, proc /pressure/memory -> proc_pressure_mem (system/sepolicy
+# private/genfs_contexts:150/41/37; all three types are PUBLIC, which is what
+# lets system_ext policy name them).
+#
+# This directory is added to SYSTEM_EXT_PRIVATE_SEPOLICY_DIRS ONLY for
+# TARGET_PRODUCT=lineage_a30s_testing (device/samsung/a30s/BoardConfig.mk), so
+# the release and gapps policy images do not contain these rules at all -- the
+# exposure asked for in issue #6 is "in a testing build", not everywhere.
+#
+# Read-only on purpose: the write nodes (backing_dev, writeback, reset,
+# uksm/run) stay root/init's. Directory traversal is already covered (domain
+# has sysfs:dir search, shell has sysfs:dir r_dir_perms: private/shell.te:456).
+
+# /sys/block/zram0/* -- mm_stat, bd_stat (the writeback counters), io_stat,
+# disksize, comp_algorithm, backing_dev (read side), initstate.
+allow shell sysfs_zram:dir { getattr open read search };
+allow shell sysfs_zram:file { getattr open read };
+
+# /proc/swaps -- live swap devices and sizes, first-hand instead of via dumpsys.
+allow shell proc_swaps:file { getattr open read };
+
+# /proc/pressure/memory -- PSI, the signal lmkd acts on.
+allow shell proc_pressure_mem:file { getattr open read };
+
+# NOT included, deliberately: /sys/kernel/mm/uksm/*. Those nodes are UNLABELED
+# generic sysfs, and system/sepolicy/private/coredomain.te:143 (full_treble_only,
+# "Core domains are not permitted to use kernel interfaces which are not
+# explicitly labeled", TODO(b/65643247)) neverallows any coredomain -- shell
+# included -- to read or write unlabeled proc/sysfs files. That rule is what the
+# sepolicy_neverallows gate reported first (2026-11-19: "neverallow on line 143
+# of system/sepolicy/private/coredomain.te violated by allow shell sysfs:file"),
+# so granting it is not this product's call to make. The uksm knobs stay with
+# the root flow that already works on them: v0.8.0 measured both maintainers
+# and the reporter reading cpu_governor/max_cpu_percentage as KernelSU root --
+# unlike the zram labels above, unlabeled sysfs was never the blocker there.
+# (A dedicated sysfs_uksm label would fix that on paper, but the type has to be
+# referenceable from system_ext policy to reach shell and from genfs at the
+# same time, and this tree's split (system_ext public/private + vendor dirs)
+# gives no cluster where both hold; a global relabel would also silently break
+# the su domains that read those nodes as plain sysfs today.)

@@ -127,8 +127,22 @@ PRODUCT_PACKAGES += \
 PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/fstab.exynos7885:$(TARGET_COPY_OUT_RAMDISK)/vendor/etc/fstab.$(TARGET_SOC)
 
+# Recovery init: exactly one file, under exactly the name recovery init imports.
+#
+# bootable/recovery/etc/init.rc (installed as the recovery image's
+# /system/etc/init/hw/init.rc, md5-identical to upstream) has a single import:
+# `import /init.recovery.${ro.hardware}.rc`. The line below is therefore the only
+# device rc that runs in recovery, and it is named after $(TARGET_SOC) because that
+# is what ro.hardware resolves to on this board (exynos7904).
+#
+# The copy of the *Android* mode USB rc that used to sit next to it as
+# init.recovery.usb.rc is gone: nothing in AOSP recovery imports that name, so all
+# 20 KB of it was dead weight in the ramdisk -- while looking like the recovery USB
+# config, which is how issue #12 (recovery never enumerates on USB) got chased to
+# the wrong file. Android mode keeps its own copy through
+# PRODUCT_PACKAGES += init.$(TARGET_SOC).usb.rc above; that one is live and is not
+# touched by this change. The recovery recipe now lives in the file below.
 PRODUCT_COPY_FILES += \
-    $(LOCAL_PATH)/rootdir/etc/init.exynos7885.usb.rc:$(TARGET_COPY_OUT_RECOVERY)/root/init.recovery.usb.rc \
     $(LOCAL_PATH)/rootdir/etc/init.recovery.exynos7885.rc:$(TARGET_COPY_OUT_RECOVERY)/root/init.recovery.$(TARGET_SOC).rc
 
 # Keymaster

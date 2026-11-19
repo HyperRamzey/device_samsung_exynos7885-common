@@ -5,27 +5,73 @@
             "Type": "CPU",
             "HotThreshold": [
                 "NAN",
-                "NAN",
-                "NAN",
+                76.0,
+                81.0,
                 91.0,
-                "NAN",
-                "NAN",
+                96.0,
+                101.0,
                 115.0
+            ],
+            "HotHysteresis": [
+                0.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                0.0
+            ],
+            "BindedCdevInfo": [
+                {
+                    "CdevRequest": "thermal-cpufreq-0",
+                    "LimitInfo": [
+                        0,
+                        0,
+                        2,
+                        5,
+                        8,
+                        12,
+                        14
+                    ]
+                }
             ],
             "VrThreshold": "NAN",
             "Multiplier": 0.001
         },
         {
-            "Name": "LITTLE",
+        "Name": "LITTLE",
             "Type": "CPU",
             "HotThreshold": [
                 "NAN",
-                "NAN",
-                "NAN",
+                76.0,
+                81.0,
                 91.0,
-                "NAN",
-                "NAN",
+                96.0,
+                101.0,
                 115.0
+            ],
+            "HotHysteresis": [
+                0.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                0.0
+            ],
+            "BindedCdevInfo": [
+                {
+                    "CdevRequest": "thermal-cpufreq-1",
+                    "LimitInfo": [
+                        0,
+                        0,
+                        2,
+                        5,
+                        8,
+                        12,
+                        14
+                    ]
+                }
             ],
             "VrThreshold": "NAN",
             "Multiplier": 0.001
@@ -35,12 +81,35 @@
             "Type": "GPU",
             "HotThreshold": [
                 "NAN",
-                "NAN",
-                "NAN",
+                76.0,
+                81.0,
                 91.0,
-                "NAN",
-                "NAN",
+                96.0,
+                101.0,
                 115.0
+            ],
+            "HotHysteresis": [
+                0.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                0.0
+            ],
+            "BindedCdevInfo": [
+                {
+                    "CdevRequest": "thermal-gpufreq-0",
+                    "LimitInfo": [
+                        0,
+                        0,
+                        1,
+                        2,
+                        3,
+                        4,
+                        4
+                    ]
+                }
             ],
             "VrThreshold": "NAN",
             "Multiplier": 0.001
