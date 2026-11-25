@@ -4,57 +4,127 @@
 # because device/samsung/exynos7885-common/exynos7885-common.mk names the install
 # target after TARGET_SOC and ro.hardware resolves to exynos7904 on this board
 # (androidboot.hardware=exynos7904 on the cmdline; the same substitution is what
-# makes /vendor/etc/init/hw/init.exynos7904.usb.rc and
-# /vendor/etc/fstab.exynos7904 load in Android, so the name is proven right).
+# makes /vendor/etc/init/hw/init.exynos7904.usb.rc and /vendor/etc/fstab.exynos7904
+# load in Android, so the name is proven right).
 #
 # That install path is also the ONLY extra rc file recovery init reads:
 # bootable/recovery/etc/init.rc -- installed verbatim as the recovery image's
-# /system/etc/init/hw/init.rc, md5-identical to upstream -- has exactly one import
+# /system/etc/init/hw/init.rc -- has exactly one import
 # statement, line 1, `import /init.recovery.${ro.hardware}.rc`. Everything here is
 # therefore the whole device-side surface for recovery bring-up, and an rc dropped
-# anywhere else in the recovery ramdisk is never parsed. That is why the Android
-# mode init.exynos7885.usb.rc used to be copied here as init.recovery.usb.rc and
-# did nothing: nothing imports init.recovery.usb.rc in AOSP recovery (TWRP works
-# that way only because its own init.rc imports it explicitly).
+# anywhere else in the recovery ramdisk is never parsed.
 #
-# USB in recovery, and why it is spelled out twice on purpose (issue #12: crDroid
-# recovery never enumerated on USB, so `adb sideload` and every recovery-side adb
-# step were impossible -- the host saw no device at all, not even unauthorized):
+# ======================= issue #12, the real root cause (fix 6) =======================
 #
-#   bootable/recovery/etc/init.rc does the gadget work itself, but every configfs
-#   block is conditional -- `on fs && property:sys.usb.configfs=1` builds the
-#   gadget, and the bind triggers that write
-#   /config/usb_gadget/g1/UDC ${sys.usb.controller} additionally require
-#   `property:sys.usb.ffs.ready=1`. Its `on early-init` sets sys.usb.configfs to 0,
-#   so if that property is not 1 by the time the `fs` trigger runs, recovery takes
-#   the *legacy* branch instead: it writes /sys/class/android_usb/android0/*, which
-#   does not exist on this 4.4 kernel (configfs gadget only, no android_usb), and
-#   init ignores the failed writes and sets sys.usb.state anyway. That is the
-#   signature of this bug: recovery reaches its menu normally, believes USB is up,
-#   and no UDC is ever bound.
+# crDroid recovery never enumerated on USB: `adb sideload` and every recovery-side
+# adb step were impossible, the host saw no device at all. This is Samsung-kernel
+# behaviour, not a recovery bug, and it took four wrong theories and four on-device
+# recovery boots to see it. THE mechanism, from THIS kernel tree
+# (kernel/samsung/exynos7885, drivers/usb/gadget/configfs.c):
 #
-# So the gadget skeleton is built here unconditionally at `on fs`. This file is
-# parsed before init.rc (it is imported from line 1), so these commands run first
-# in every shared trigger. AOSP's own `on fs && property:sys.usb.configfs=1` block
-# then runs over the same paths with the same values: the mkdirs fail with EEXIST,
-# the writes rewrite identical contents, and sys.usb.configfs is 1 by then because
-# the `setprop` below runs at `on init`, after AOSP's `on early-init` set it to 0.
-# Re-running it is a no-op, and if it is ever skipped the gadget is still there.
+# 1) This kernel is CONFIG_USB_CONFIGFS_UEVENT=y + CONFIG_USB_ANDROID_SAMSUNG_COMPOSITE=y.
+#    config_usb_cfg_link() -- the callback for every
+#    `symlink /config/usb_gadget/g1/functions/X /config/usb_gadget/g1/configs/b.1/...`
+#    -- contains a Samsung GSI/UEVENT branch (:727-763) that runs BEFORE the function
+#    is instantiated:
 #
-# idVendor/idProduct stay AOSP's, sourced from the recovery build props
-# (prop.default: ro.recovery.usb.vid=18D1, ro.recovery.usb.adb.pid=D001) so the
-# host sees the standard Google adb gadget IDs it already has drivers for. The
-# os_desc/MSFT100 writes are the one addition over AOSP's recipe: they publish
-# Microsoft OS 1.0 descriptors so a Windows host binds WinUSB to the adb interface
-# without needing an INF. They are best effort -- a kernel without os_desc support
-# fails the write and init moves on.
+#        if (!list_empty(&cfg->string_list)) {          # a configuration string was written
+#            list_for_each_entry(cn, &cfg->string_list, list) {
+#                if (strcmp(cn->configuration, "Conf 1") != 0) {
+#                    if (strcmp(cn->configuration, "adb") == 0)
+#                        <move "adb" from gi->linked_func into cfg->func_list>
+#                    gi->gsi_boot = 1;
+#                    ret = 0;                           # symlink "succeeds"
+#                    goto out;                          # usb_get_function NEVER runs
+#                }
+#            }
+#        }
+#        f = usb_get_function(fi);                      # instantiated ONLY here
+#        list_add_tail(&f->list, &gi->linked_func);     # parked on linked_func (:777)
 #
-# The bind itself is deliberately NOT duplicated here: AOSP's
-# `on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 &&
-#  property:sys.usb.configfs=1` stays the single place that links ffs.adb into
-# configs/b.1 and writes the UDC. Asking for it is recovery's job and is fixed
-# separately in bootable/recovery/recovery.cpp (the ENABLE_ADB menu entry only
-# restarted adbd and never set sys.usb.config, so nothing could ever bind).
+#    So a symlink does ONE of two things and never both:
+#      - config string EMPTY (or exactly "Conf 1"): instantiate the function and park
+#        it on gi->linked_func (NOT on cfg->func_list);
+#      - config string written and anything else (AOSP recovery writes "adb"): move an
+#        ALREADY-PARKED "adb" function into cfg->func_list -- and if nothing is parked
+#        yet, do absolutely nothing while returning success.
+#
+# 2) AOSP recovery (bootable/recovery/etc/init.rc:203-215) writes
+#    `configuration "adb"` and THEN symlinks f1 inside the same action. The symlink is
+#    swallowed by the GSI branch, usb_get_function never runs, linked_func stays empty
+#    FOREVER. bind then fails, forever:
+#
+#        Config b/1 of g1 needs at least one function.
+#        configfs-gadget 13600000.dwc3: failed to start g1: -22
+#
+#    Measured across four recovery boots' /cache/recovery/last_kmsg. In the R5 boot
+#    (fix 4) the kernel-side mover `make_usb_func_link` printed its match line
+#    "enable device[adb]" ZERO times in the whole log -- proof the ffs function was
+#    never instantiated by any symlink on this board in recovery.
+#
+# 3) android0/enable additionally performs the D+ pull-up that mainline does inside
+#    the bind (this tree's udc-core has usb_udc_connect_control() commented out of
+#    udc_bind_to_driver on purpose). Samsung's f_fs.c hardcodes the ffs function's
+#    name to "adb" in ffs_alloc (f_fs.c:3538) -- that is the string the GSI move and
+#    the android0 mover both strcmp against.
+#
+# 4) enable_store(1) (configfs.c:2238) has a fallback: with NO udc_name set and a
+#    non-NULL prev_func_list (set by any write to android0/functions) it composes via
+#    make_usb_func_link and attaches the HARDCODED "10c00000.dwc3" -- the wrong
+#    controller on this SoC (this board's UDC is 13600000.dwc3, sys.usb.controller).
+#    That is the exact -19 of the R5 log ("configfs gadget bind fails: -19") and it
+#    poisons the state: it sets dev->enabled=1 even though the bind failed, and
+#    functions_store refuses all later writes while enabled ("gadget is enabled" +
+#    -EBUSY), which is why fix 4's every-second retry could never recover.
+#
+# THE RECIPE, as fix 6 implements it (see the fix-6 section below for the exact ordering
+# and the configfs.c line numbers):
+#   a) AOSP's `on fs` block builds the whole gadget skeleton. This file builds nothing at
+#      `on fs` any more — that window is what panicked fix 5.
+#   b) at the adb/sideload event, AFTER AOSP's own action for the same event (ordering
+#      measured in R4 and R5: AOSP runs first), write configuration "Conf 1", symlink
+#      ffs.adb -> the ONLY path that runs usb_get_function on this kernel, parking the
+#      function on gi->linked_func.
+#   c) write configuration "adb" back (what AOSP had written), then a fresh symlink: the
+#      GSI branch MOVES the parked "adb" into cfg->func_list and returns 0.
+#   d) write the UDC (bind now succeeds — func_list non-empty) and one
+#      `android0/enable 1` for the D+ pull-up, which this kernel does not do at bind
+#      (usb_udc_connect_control() is commented out of udc_bind_to_driver). udc_name is
+#      set by the bind, so enable_store's wrong-dwc3 fallback is not entered;
+#      android0/functions is NEVER written, so prev_func_list stays NULL and fix 4's
+#      poison state is structurally unreachable.
+#   e) `enable 0` (the only destructive command) lives solely in the `none` action;
+#      recovery.cpp/adb_install cycle through none before every config change, and
+#      none moves func_list back onto linked_func (enable_store, configfs.c:2312-2333),
+#      so each cycle re-arms.
+#
+# Ordering note: for the same property event AOSP's action runs FIRST — so by the time this
+# file's action runs the gadget is already bound (or, on failure, cleanly not bound). The
+# re-fires on every ffs.ready flap (adbd reopening ep0 once a second until the host
+# enumerates) are harmless: the UDC store returns -EBUSY when already bound and
+# enable_store logs "already enabled" — init logs failed commands and continues. The marker
+# property debug.usb.rec.up is a REPORTED value for recovery.cpp's EnableAdbGadget():
+# written after the bring-up attempt, cleared by every `none`.
+#
+# Theories killed by measurement, recorded so nobody retries them:
+#   1. "the link name must equal the function name (ffs.adb, not f1)" -- wrong; the
+#      GSI branch and the mover both match f->name ("adb", f_fs.c:3538), never the
+#      symlink name.
+#   2. "write /sys/class/udc/.../soft_connect connect after the bind" -- the pull-up
+#      half was real but meaningless over a UDC whose bind never succeeded;
+#      android0/enable 1 is this stack's own pull-up.
+#   3. "guard the composition with a property:debug.usb.rec.up!=adb trigger" --
+#      ANDROID 16 INIT REMOVED != TRIGGER SUPPORT (action.cpp CheckPropertyTriggers
+#      is pure equality; action_parser.cpp splits at the FIRST '='), so the condition
+#      parsed as property NAME "debug.usb.rec.up!" and the whole action NEVER RAN
+#      (R4 kmsg). This init only speaks property:name=value and property:name=*.
+#   4. "write android0/functions adb moves the symlinked function in" -- only if the
+#      symlink INSTANTIATED it, which needs the config string EMPTY at symlink time.
+#      With AOSP's "adb" string written first, linked_func is and stays empty:
+#      functions_store "succeeds" while moving nothing (zero "enable device[adb]"
+#      lines in the R5 log), and worse, it sets the prev_func_list that arms
+#      enable_store's wrong-dwc3 fallback poison. NEVER write android0/functions
+#      here; let the GSI branch do the move.
 
 on init
     write /proc/sys/kernel/hung_task_timeout_secs 0
@@ -63,19 +133,84 @@ on init
 on late-init
     setprop sys.usb.controller 13600000.dwc3
 
-on fs
-    mount configfs none /config
-    mkdir /config/usb_gadget/g1 0770 shell shell
-    mkdir /config/usb_gadget/g1/strings/0x409 0770 shell shell
-    write /config/usb_gadget/g1/idVendor 0x${ro.recovery.usb.vid}
-    write /config/usb_gadget/g1/strings/0x409/serialnumber ${ro.serialno}
-    write /config/usb_gadget/g1/strings/0x409/manufacturer ${ro.product.manufacturer}
-    write /config/usb_gadget/g1/strings/0x409/product ${ro.product.model}
-    mkdir /config/usb_gadget/g1/functions/ffs.adb
-    mkdir /config/usb_gadget/g1/configs/b.1 0777 shell shell
-    mkdir /config/usb_gadget/g1/configs/b.1/strings/0x409 0770 shell shell
-    write /config/usb_gadget/g1/configs/b.1/MaxPower 0x384
-    write /config/usb_gadget/g1/os_desc/use 1
-    write /config/usb_gadget/g1/os_desc/b_vendor_code 0x1
-    write /config/usb_gadget/g1/os_desc/qw_sign "MSFT100"
-    symlink /config/usb_gadget/g1/configs/b.1 /config/usb_gadget/g1/os_desc/b.1
+# ===================== fix 6: instantiate at the adb event, not at on fs =====================
+#
+# Fix 5 instantiated the ffs function with a symlink in `on fs`, and that boot panicked
+# recovery at ~14 s (ramoops: double panic, upload cause 0xc8; the symlink was the only new
+# early command — fix 4 booted the same image's UI fine). The mechanism of that panic was
+# never established, so the constructor is moved out of `on fs` entirely: nothing below
+# runs before the USB subsystem is up, and NOTHING at `on fs` is ours any more. AOSP's own
+# `on fs && property:sys.usb.configfs=1` block already mounts configfs and creates the whole
+# gadget skeleton (g1, strings, functions/ffs.adb, configs/b.1, MaxPower, strings/0x409), so
+# this file has no reason to touch those paths at all.
+#
+# The obstacle that fix 5 sidestepped and fix 6 has to solve at the adb event is that AOSP
+# writes `configuration "adb"` (init.rc:203-215) BEFORE it symlinks f1. With a non-"Conf 1"
+# string present, config_usb_cfg_link's GSI branch (configfs.c:735-764, verified against this
+# tree's source, live code — not the commented-out helpers at :557-640) takes the early exit:
+#
+#     if (strcmp(cn->configuration, "Conf 1") != 0) {
+#         if (strcmp(cn->configuration, "adb") == 0)
+#             <move any linked_func entry named "adb" into cfg->func_list>
+#         gi->gsi_boot = 1;  ret = 0;  goto out;      /* usb_get_function NEVER runs */
+#     } else {
+#         gi->gsi_boot = 0;                           /* falls out of the loop ...      */
+#     }
+#     f = usb_get_function(fi);                       /* ... and instantiates HERE      */
+#     list_add_tail(&f->list, &gi->linked_func);      /* parked, not in cfg->func_list  */
+#
+# So the string is the switch, and the two halves of the work need it in opposite states.
+# Fix 6 flips it inside one action, which is legal because `configuration` is a read-write
+# configfs string (GS_STRINGS_RW(gadget_config_name, configuration), configfs.c:987) and
+# because the two writes differ, so the duplicate-string check cannot fire:
+#
+#   1. write configuration "Conf 1"   -> next symlink INSTANTIATES and parks on linked_func
+#   2. symlink ffs.adb as ffs.a30s    -> usb_get_function runs (the one moment it can)
+#   3. write configuration "adb"      -> restores exactly what AOSP wrote; GSI move armed
+#   4. rm + symlink ffs.a30s again    -> GSI branch MOVES parked "adb" into cfg->func_list
+#   5. write UDC ${sys.usb.controller}-> bind now succeeds (func_list non-empty)
+#   6. write android0/enable 1        -> the D+ pull-up this kernel does not do at bind
+#
+# Re-entry: every `none` (AOSP's none trigger runs first for the same event) does
+# UDC "none" + `rm f1`, and our own none action's `enable 0` moves cfg->func_list back onto
+# gi->linked_func (enable_store, configfs.c:2312-2333). Steps 1-2 are therefore only needed
+# on the first cycle; on a retry usb_get_function either returns the still-parked instance
+# or fails with -EEXIST, which init logs and continues past — and step 4 then re-moves the
+# parked instance. android0/functions is NEVER written: a `functions` write sets
+# prev_func_list, which arms enable_store's hardcoded wrong-dwc3 fallback (-19, plus a
+# sticky enabled=1 that EBUSY-locks every later write) — the failure mode of fix 4.
+on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "Conf 1"
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/ffs.a30s
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+    rm /config/usb_gadget/g1/configs/b.1/ffs.a30s
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/ffs.a30s
+    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+    write /sys/class/android_usb/android0/enable 1
+    setprop debug.usb.rec.up ${sys.usb.config}
+    setprop sys.usb.state ${sys.usb.config}
+
+on property:sys.usb.config=fastboot && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+    symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/ffs.fastboot
+
+# The ONLY `enable 0` in this file, and the owner of the cycle boundary. AOSP's none
+# trigger has already unbound the UDC, stopped adbd, cleared ffs.ready, removed f1 and
+# stamped sys.usb.state=none; this unbinds android_usb and parks the function again.
+on property:sys.usb.config=none && property:sys.usb.configfs=1
+    write /sys/class/android_usb/android0/enable 0
+    setprop debug.usb.rec.up none
+
+# Sideload is the same composition (AOSP's sideload trigger writes the same idProduct,
+# string and UDC), so it needs the same two-phase string flip. adb -> none -> sideload
+# always cycles through none (adb_install.cpp:314-316,357-359,400-405), so linked_func
+# holds the function again when this action runs.
+on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "Conf 1"
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/ffs.a30s
+    write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
+    rm /config/usb_gadget/g1/configs/b.1/ffs.a30s
+    symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/ffs.a30s
+    write /config/usb_gadget/g1/UDC ${sys.usb.controller}
+    write /sys/class/android_usb/android0/enable 1
+    setprop debug.usb.rec.up ${sys.usb.config}
+    setprop sys.usb.state ${sys.usb.config}
