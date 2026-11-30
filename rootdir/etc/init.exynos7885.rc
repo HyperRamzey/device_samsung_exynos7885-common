@@ -295,7 +295,6 @@ on post-fs-data
 
 # permissions for bluetooth.
     setprop ro.bt.bdaddr_path "/mnt/vendor/efs/bluetooth/bt_addr"
-    chown bluetooth bluetooth ro.bt.bdaddr_path
 
 # for BT MAC address
     mkdir /mnt/vendor/efs/bluetooth 0770 system bluetooth
@@ -706,7 +705,12 @@ on fs
         chown system system /dev/p3
 
 on property:sys.boot_completed=1
-    chown root root /sys/class/sec/tsp/cmd
+    # The touch HAL runs as user system (vendor.lineage.touch-service.samsung.rc)
+    # and writes this node per call. Its early-init chown system radio usually runs
+    # before ist40xx publishes the node, so re-apply that owner and mode here;
+    # root:root makes every HAL write fail with EACCES while the HAL still reports OK.
+    chown system radio /sys/class/sec/tsp/cmd
+    chmod 0664 /sys/class/sec/tsp/cmd
     # LineageOS battery charge control: vendor.lineage.health-service.default runs
     # as user:system and is the only writer of batt_slate_mode, via
     # ChargingControl::setChargingEnabled() -> WriteStringToFile(). The kernel
@@ -724,7 +728,7 @@ on property:sys.boot_completed=1
     #     File /vendor/bin/slate_perm.sh (labeled "u:object_r:vendor_file:s0") has
     #     incorrect label or no domain transition from u:r:init:s0
     # init's own domain may chown these sysfs nodes directly, which the tsp/cmd
-    # line above already relies on.
+    # chown above already relies on.
     chown system system /sys/class/power_supply/battery/batt_slate_mode
     setprop vendor.powerhal.init 1
 
