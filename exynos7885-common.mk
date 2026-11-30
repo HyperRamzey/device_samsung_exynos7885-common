@@ -13,6 +13,16 @@ PRODUCT_COPY_FILES += \
     $(LOCAL_PATH)/rootdir/etc/zzz-early-adb.rc:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/zzz-early-adb.rc
 endif
 
+# SystemUI is a persistent app and AMS leaves it in the schedtune root group, so
+# schedutil never sees its shade/menu animation work as boosted. Measured on the
+# A30s: 14-27 janky frames per QS open unboosted, 4-6 with the process in
+# top-app. Rationale and numbers: rootdir/etc/sysui_stune.rc. The helper lives
+# outside /system_ext/etc/init because init parses every regular file in that
+# directory, not only *.rc files.
+PRODUCT_COPY_FILES += \
+    $(LOCAL_PATH)/rootdir/etc/sysui_stune.rc:$(TARGET_COPY_OUT_SYSTEM_EXT)/etc/init/sysui_stune.rc \
+    $(LOCAL_PATH)/rootdir/etc/sysui_stune.sh:$(TARGET_COPY_OUT_SYSTEM_EXT)/bin/sysui_stune.sh
+
 
 #
 # SPDX-FileCopyrightText: 2025 The LineageOS Project

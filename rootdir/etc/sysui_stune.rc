@@ -1,0 +1,32 @@
+# SystemUI is a persistent app: AMS leaves it in the schedtune root group
+# (schedtune.boost 0), so none of its work is boosted. schedutil folds
+# schedtune boost into the utilization it reads, so the big cluster stayed at
+# 208-936 MHz through a whole shade animation and single frames took 20-150 ms.
+#
+# Measured on the A30s (Exynos 7885, 2x A73 + 6x A53, schedutil), 5 QS-shade
+# opens per run: 14-27 janky frames per open with SystemUI unboosted, 4-6 with
+# the process in top-app (stock boost 20), 4-7 with the governor pinned to
+# performance. Group membership alone is the fix; the boost value is unchanged.
+# Full method and numbers: docs/projects/QS-STUTTER.md (Derp repo).
+#
+# init does the move, not the helper. init holds rw_file_perms on the cgroup
+# files, and it must not execute a shell itself: an exec that stays in
+# u:r:init:s0 needs execute_no_trans on the file, which init.te neverallows,
+# and there is no init -> shell type_transition either (only the bare
+# domain_trans in init.te), so a service without a seclabel stays in init and
+# fails the same way. The helper therefore names the shell domain explicitly,
+# which the init -> shell transition permits, and only publishes SystemUI's
+# pid in a property; the trigger below expands it into the write. The shell
+# domain may set debug.* properties (set_prop(shell, debug_prop)) and read the
+# group file (r_dir_file(shell, cgroup)), which is all the helper needs.
+service sysui_stune /system/bin/sh /system_ext/bin/sysui_stune.sh
+    class late_start
+    user 2000
+    group 2000
+    seclabel u:r:shell:s0
+
+# init queues a property action for every set, including one that repeats the
+# current value, so a retry after a failed write (the pid can die between
+# pidof and the write) needs no extra signal.
+on property:debug.sysui_stune.pid=*
+    write /dev/stune/top-app/cgroup.procs ${debug.sysui_stune.pid}
