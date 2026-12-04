@@ -195,3 +195,60 @@ BOARD_SEPOLICY_M4DEFS_FILE(init_swap_block_device.te) := \
 # is an idempotent assignment, so the earlier include is simply overwritten
 # with the same values plus the ones that were still unset at that point.
 include hardware/samsung_slsi-linaro/config/hwc.mk
+
+#
+# Recovery hands out a root shell by design
+#
+# AOSP builds the recovery ramdisk by rsync-ing the BOOT ramdisk root and then
+# regenerating prop.default from the product's build props, default.prop being a
+# symlink to it. On a `user` product that leaf then reads ro.secure=1 and
+# ro.adb.secure=1, which has two different consequences in recovery:
+#   * ro.secure=1 -> adbd's should_drop_privileges() (packages/modules/adb/daemon/
+#     main.cpp) returns true and adbd re-executes as uid 2000, i.e. "shell" even
+#     though init.rc starts it `user root --root_seclabel=u:r:su:s0`.
+#       ro.secure=0 -> adbd stays root. THIS IS THE ROOT SHELL.
+#   * ro.adb.secure=1 -> adbd demands a host key. Against this tree's intentionally
+#     empty /product/etc/security/adb_keys (issue #8 bug 7) `adb shell` answers
+#     "unauthorized" / "error: closed", so the one environment where a user must be
+#     able to repair the device is the one that refuses them.
+#
+# MEASURED CORRECTION (2026-11-26, this device): ro.adb.secure=0 does NOT give
+# "authentication not required" here, and shipping it alone left the recovery
+# adb unusable. adbd only ever *relaxes* auth inside
+#     if (device_unlocked || ANDROID_DEBUGGABLE || __android_log_is_debuggable())
+# (packages/modules/adb/daemon/main.cpp:219-230), where device_unlocked means
+# ro.boot.verifiedbootstate == "orange". This phone boots green
+# (ro.boot.verifiedbootstate=green, measured in /cache/recovery/last_log) and a
+# `user` product leaves ro.debuggable=0, so that branch is never entered and
+# auth_required keeps its static default of true (daemon/auth.cpp:82) no matter what
+# ro.adb.secure says. The menu's `setprop ro.adb.secure.recovery 0` is ANDed inside
+# the same closed branch and is equally inert.
+#
+# So the key is shipped instead of auth being dropped: adbd reads /adb_keys
+# (frameworks/native/libs/adbd_auth/adbd_auth.cpp:367) and authorizes a matching
+# signature without any prompt. /adb_keys in the recovery root is a symlink to
+# /product/etc/security/adb_keys, which is that same deliberately empty file, so it
+# is replaced here by copy -- recovery only, Android's keystore stays empty.
+# ro.adb.secure=0 is still written: it is inert today and becomes the real switch
+# the moment the boot is orange or ro.debuggable is 1.
+# ro.debuggable is deliberately NOT set: recovery's init.rc carries
+# `on init && property:ro.debuggable=1  start console`, so flipping it would start
+# a serial console service. Not needed now that auth is satisfied by the key.
+# Every step is gated: a silent sed/cp miss fails the build instead of shipping a
+# recovery whose adb is unusable again.
+# `=` and not `:=`: TARGET_RECOVERY_ROOT_OUT does not exist when BoardConfig.mk is
+# parsed (build/make/core/Makefile defines it next to the recipe), so a simply
+# expanded assignment renders an empty path -- measured 2026-11-26, the first run
+# failed with "sed: /prop.default: No such file or directory".
+RECOVERY_ADBKEY_PUB := device/samsung/exynos7885-common/recovery/adbkey.pub
+BOARD_RECOVERY_IMAGE_PREPARE = \
+    sed -i -e 's/^ro\.secure=1$$/ro.secure=0/' \
+              -e 's/^ro\.adb\.secure=1$$/ro.adb.secure=0/' \
+        $(TARGET_RECOVERY_ROOT_OUT)/prop.default && \
+    grep -q '^ro\.adb\.secure=0$$' $(TARGET_RECOVERY_ROOT_OUT)/prop.default && \
+    grep -q '^ro\.secure=0$$' $(TARGET_RECOVERY_ROOT_OUT)/prop.default && \
+    rm -f $(TARGET_RECOVERY_ROOT_OUT)/adb_keys && \
+    cp $(RECOVERY_ADBKEY_PUB) $(TARGET_RECOVERY_ROOT_OUT)/adb_keys && \
+    test -s $(TARGET_RECOVERY_ROOT_OUT)/adb_keys && \
+    awk 'length($$1) >= 100 { found = 1 } END { exit !found }' \
+        $(TARGET_RECOVERY_ROOT_OUT)/adb_keys

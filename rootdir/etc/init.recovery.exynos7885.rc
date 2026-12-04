@@ -99,12 +99,59 @@
 #      so each cycle re-arms.
 #
 # Ordering note: for the same property event AOSP's action runs FIRST — so by the time this
-# file's action runs the gadget is already bound (or, on failure, cleanly not bound). The
-# re-fires on every ffs.ready flap (adbd reopening ep0 once a second until the host
-# enumerates) are harmless: the UDC store returns -EBUSY when already bound and
-# enable_store logs "already enabled" — init logs failed commands and continues. The marker
-# property debug.usb.rec.up is a REPORTED value for recovery.cpp's EnableAdbGadget():
-# written after the bring-up attempt, cleared by every `none`.
+# file's action runs the gadget is already bound (or, on failure, cleanly not bound).
+#
+# ================= why the actions below are ONE-SHOT (arm property) ====================
+#
+# Measured 2026-11-26 from /cache/recovery/last_kmsg on two recovery boots: 192
+# ffs_do_functionfs_bind calls and 191 'unbind function adb' in 2.0 s, i.e. the gadget was
+# being torn down and rebuilt ~90 times a second, and the 490 KB kernel ring buffer only
+# ever held the last two seconds of it. The chain, all three parts verified in this kernel/
+# tree:
+#   1. the flip below removes the config link (`rm .../ffs.a30s`) before re-creating it, and
+#      config_usb_cfg_unlink() (configfs.c:788-812) starts with
+#      `if (gi->udc_name) unregister_gadget(gi);` -- so removing a link while the gadget is
+#      bound unbinds the WHOLE gadget;
+#   2. that unbind frames the ffs function off the daemon, whose ep0 read returns 0; the adb
+#      daemon closes ep0 and its open thread reopens it, which re-raises
+#      sys.usb.ffs.ready=1 (daemon/usb_ffs.cpp:302);
+#   3. these actions are gated on property:sys.usb.ffs.ready=1, so the re-raise fires them
+#      again, they rm the link again while bound, and the loop closes on itself.
+# That is why 'enabling sideload/adb' killed the host's connection: the device re-enumerated
+# at ~30-90 Hz and minadbd/adbd could never keep its control endpoint.
+#
+# AOSP's own action writes the UDC too, but gadget_dev_desc_UDC_store() returns -EBUSY once
+# gi->udc_name is set (configfs.c, verified), so its write is inert after the first bind and
+# needs no patch. The flip is what must not repeat. `usb.rec.arm` gives it one-shot
+# semantics with equality-only triggers (this init has no != and no conditionals): armed at
+# `on init` and by every `none` (the cycle boundary), cleared at the end of a bring-up. On
+# the first fire of a state change the gadget is NOT bound yet (AOSP's none trigger unbound
+# it, our enable 0 finished the job), so the rm in the flip reaches that unregister_gadget
+# path with gi->udc_name == NULL -- no unbind, no daemon HUP, no re-raise, no loop.
+#
+# The marker property debug.usb.rec.up is a REPORTED value for recovery.cpp's
+# EnableAdbGadget(): written after the bring-up attempt, cleared by every `none`.
+#
+# ================== why the flip starts with `enable 0` ==================
+# Measured 2026-11-26, sideload -> abort -> restore-adb on hardware: the restore left the
+# gadget BOUND with D+ DOWN, i.e. no device on the host at all (lsusb: nothing), because
+# the pull-up has three independent ways to be skipped and the flip hit two of them:
+#   * gadget_dev_desc_UDC_store only calls usb_gadget_connect() when gi->gsi_boot is set
+#     (configfs.c), and `configuration "Conf 1"` RESETS gsi_boot to 0 -- so if the GSI
+#     branch does not run again before the UDC write, the bind happens with no pull-up;
+#   * the GSI branch is skipped whenever config_usb_cfg_link's -EEXIST guard trips, i.e.
+#     whenever the function is already in cfg->func_list (a re-entry over a gadget that
+#     AOSP's own action bound first), which leaves gsi_boot at the 0 above;
+#   * enable_store(1) is a NO-OP unless dev->enabled is currently false, so the trailing
+#     `enable 1` cannot rescue either case -- it just logs "already enabled" while the
+#     gadget sits there disconnected.
+# `write enable 0` first makes all three moot: it clears dev->enabled, unregisters any
+# bind, and moves EVERY function in cfg->func_list back onto gi->linked_func
+# (enable_store's disconnect branch, configfs.c). The GSI move is then reachable again,
+# so gsi_boot is 1 by the time the UDC is written, and the trailing `enable 1` runs its
+# connect path (dev->enabled is false) and pulls D+ up a second, independent time.
+# When nothing is bound -- the normal none -> adb transition -- enable 0 only logs
+# "already disabled".
 #
 # Theories killed by measurement, recorded so nobody retries them:
 #   1. "the link name must equal the function name (ffs.adb, not f1)" -- wrong; the
@@ -129,6 +176,7 @@
 on init
     write /proc/sys/kernel/hung_task_timeout_secs 0
     setprop sys.usb.configfs 1
+    setprop usb.rec.arm 1
 
 on late-init
     setprop sys.usb.controller 13600000.dwc3
@@ -170,6 +218,7 @@ on late-init
 #   4. rm + symlink ffs.a30s again    -> GSI branch MOVES parked "adb" into cfg->func_list
 #   5. write UDC ${sys.usb.controller}-> bind now succeeds (func_list non-empty)
 #   6. write android0/enable 1        -> the D+ pull-up this kernel does not do at bind
+#   (+ write android0/enable 0 first, step 0 -- see "why the flip starts with enable 0")
 #
 # Re-entry: every `none` (AOSP's none trigger runs first for the same event) does
 # UDC "none" + `rm f1`, and our own none action's `enable 0` moves cfg->func_list back onto
@@ -179,7 +228,8 @@ on late-init
 # parked instance. android0/functions is NEVER written: a `functions` write sets
 # prev_func_list, which arms enable_store's hardcoded wrong-dwc3 fallback (-19, plus a
 # sticky enabled=1 that EBUSY-locks every later write) — the failure mode of fix 4.
-on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1 && property:usb.rec.arm=1
+    write /sys/class/android_usb/android0/enable 0
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "Conf 1"
     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/ffs.a30s
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
@@ -189,22 +239,27 @@ on property:sys.usb.config=adb && property:sys.usb.ffs.ready=1 && property:sys.u
     write /sys/class/android_usb/android0/enable 1
     setprop debug.usb.rec.up ${sys.usb.config}
     setprop sys.usb.state ${sys.usb.config}
+    setprop usb.rec.arm 0
 
 on property:sys.usb.config=fastboot && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
     symlink /config/usb_gadget/g1/functions/ffs.fastboot /config/usb_gadget/g1/configs/b.1/ffs.fastboot
 
-# The ONLY `enable 0` in this file, and the owner of the cycle boundary. AOSP's none
-# trigger has already unbound the UDC, stopped adbd, cleared ffs.ready, removed f1 and
-# stamped sys.usb.state=none; this unbinds android_usb and parks the function again.
+# The cycle boundary. AOSP's none trigger has already unbound the UDC, stopped adbd,
+# cleared ffs.ready, removed f1 and stamped sys.usb.state=none; this finishes it: it
+# disconnects android_usb and parks every function back on gi->linked_func, which is the
+# state the next flip needs (its GSI move must not hit the -EEXIST guard). It also re-arms
+# the one-shot guard, so the next adb/sideload bring-up runs exactly once.
 on property:sys.usb.config=none && property:sys.usb.configfs=1
     write /sys/class/android_usb/android0/enable 0
     setprop debug.usb.rec.up none
+    setprop usb.rec.arm 1
 
 # Sideload is the same composition (AOSP's sideload trigger writes the same idProduct,
 # string and UDC), so it needs the same two-phase string flip. adb -> none -> sideload
 # always cycles through none (adb_install.cpp:314-316,357-359,400-405), so linked_func
 # holds the function again when this action runs.
-on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1
+on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:sys.usb.configfs=1 && property:usb.rec.arm=1
+    write /sys/class/android_usb/android0/enable 0
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "Conf 1"
     symlink /config/usb_gadget/g1/functions/ffs.adb /config/usb_gadget/g1/configs/b.1/ffs.a30s
     write /config/usb_gadget/g1/configs/b.1/strings/0x409/configuration "adb"
@@ -214,3 +269,4 @@ on property:sys.usb.config=sideload && property:sys.usb.ffs.ready=1 && property:
     write /sys/class/android_usb/android0/enable 1
     setprop debug.usb.rec.up ${sys.usb.config}
     setprop sys.usb.state ${sys.usb.config}
+    setprop usb.rec.arm 0
