@@ -1,9 +1,11 @@
-allow init proc_swappiness:file w_file_perms;
-allow init sysfs_battery_writable:file setattr;
-
-# chown/chmod of the camera HAL memory-boost node in rootdir/etc/init.exynos7885.rc
-# (init needs open+read+setattr for fchmod/fchown, see system/sepolicy comment).
-allow init sysfs_memboost:file { getattr open read setattr write };
+# rootdir/etc/init.exynos7885.rc is installed to /vendor/etc/init/hw, so init runs
+# its chown/chmod/write builtins in the vendor_init subcontext
+# (system/core/init/action_parser.cpp:141-142). The grants those lines need live in
+# vendor_init.te; init-domain copies (swappiness write, battery setattr, memboost
+# chown/chmod) would be dead policy and are not kept here.
+#
+# mount is marked {false, ...} in builtins.cpp and still runs in the init domain, so
+# mount-point coverage for the fstab mounts stays in this file.
 allow init { sec_efs_file efs_file }:dir mounton;
 allow init sysfs_mmc:file w_file_perms;
 allow init socket_device:sock_file create_file_perms;

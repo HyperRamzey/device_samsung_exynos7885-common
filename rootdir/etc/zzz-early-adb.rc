@@ -3,7 +3,8 @@
 # is driven by system_server UsbService late in boot).
 # The device usb rc keys everything off sys.usb.config=adb (starts adbd +
 # wires the UDC); this trigger fires as soon as `on boot` sets configfs=2.
-# Unconditional: bring-up builds must always be diagnosable.
+# Testing builds only: exynos7885-common.mk copies this rc into /system_ext only when
+# DERP_TESTING=1, so a release image never exposes adb from init.
 #
 # ORDER IS LOAD-BEARING. `setprop sys.usb.config adb` starts adbd, and adbd
 # loads /data/misc/adb/adb_keys immediately in adbd_auth_init(), *after*

@@ -36,10 +36,11 @@
                 }
             ],
             "VrThreshold": "NAN",
-            "Multiplier": 0.001
+            "Multiplier": 0.001,
+            "Monitor": true
         },
         {
-        "Name": "LITTLE",
+            "Name": "LITTLE",
             "Type": "CPU",
             "HotThreshold": [
                 "NAN",
@@ -74,7 +75,8 @@
                 }
             ],
             "VrThreshold": "NAN",
-            "Multiplier": 0.001
+            "Multiplier": 0.001,
+            "Monitor": true
         },
         {
             "Name": "G3D",
@@ -112,7 +114,8 @@
                 }
             ],
             "VrThreshold": "NAN",
-            "Multiplier": 0.001
+            "Multiplier": 0.001,
+            "Monitor": true
         },
         {
             "Name": "ac",
