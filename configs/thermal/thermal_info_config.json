@@ -156,6 +156,41 @@
             ],
             "VrThreshold": "NAN",
             "Multiplier": 0.001
+        },
+        {
+            "Name": "VIRTUAL-SKIN",
+            "Type": "SKIN",
+            "VirtualSensor": true,
+            "Formula": "MAXIMUM",
+            "Combination": [
+                "BIG",
+                "LITTLE"
+            ],
+            "Coefficient": [
+                1.0,
+                1.0
+            ],
+            "HotThreshold": [
+                "NAN",
+                76.0,
+                81.0,
+                91.0,
+                96.0,
+                101.0,
+                115.0
+            ],
+            "HotHysteresis": [
+                0.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                2.0,
+                0.0
+            ],
+            "VrThreshold": "NAN",
+            "Multiplier": 0.001,
+            "Monitor": true
         }
     ],
     "CoolingDevices": [
